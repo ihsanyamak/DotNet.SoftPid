@@ -52,3 +52,7 @@ dotnet run --project samples/SoftPid.Demo
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Author
+
+Developed by [İhsan Yamak](https://github.com/ihsanyamak).

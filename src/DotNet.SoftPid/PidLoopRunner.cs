@@ -23,13 +23,20 @@ public sealed class FirstOrderPlantSimulator : IPidIoAdapter
     public double Ambient { get; }
     public double ProcessGain { get; }
     public double TimeConstantSeconds { get; }
+    public double DefaultStepSeconds { get; }
 
-    public FirstOrderPlantSimulator(double initialPv = 20.0, double ambient = 20.0, double processGain = 1.2, double timeConstantSeconds = 10.0)
+    public FirstOrderPlantSimulator(
+        double initialPv = 20.0,
+        double ambient = 20.0,
+        double processGain = 1.2,
+        double timeConstantSeconds = 10.0,
+        double defaultStepSeconds = 0.2)
     {
         ProcessVariable = initialPv;
         Ambient = ambient;
         ProcessGain = processGain;
         TimeConstantSeconds = Math.Max(0.1, timeConstantSeconds);
+        DefaultStepSeconds = Math.Max(0.001, defaultStepSeconds);
     }
 
     public double Advance(double manipulatedVariable, double dtSeconds)
@@ -43,7 +50,7 @@ public sealed class FirstOrderPlantSimulator : IPidIoAdapter
 
     public Task WriteManipulatedVariableAsync(double value, CancellationToken ct = default)
     {
-        Advance(value, 0.1);
+        Advance(value, DefaultStepSeconds);
         return Task.CompletedTask;
     }
 }
