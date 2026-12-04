@@ -1,12 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace DotNet.SoftPid;
 
-/// <summary>
-/// Hardware/protocol abstraction connecting <see cref="PidLoopRunner"/> to any PLC (S7, Modbus, OPC UA) or simulator.
-/// </summary>
 public interface IPidIoAdapter
 {
     Task<double> ReadProcessVariableAsync(CancellationToken ct = default);
@@ -15,7 +13,7 @@ public interface IPidIoAdapter
 
 /// <summary>
 /// First-order lag process simulator (<c>dPV/dt = (Gain * MV - (PV - Ambient)) / TimeConstant</c>)
-/// useful for testing and tuning PID loops without physical field hardware.
+/// for testing and tuning PID loops without physical field hardware.
 /// </summary>
 public sealed class FirstOrderPlantSimulator : IPidIoAdapter
 {
@@ -56,7 +54,8 @@ public sealed class FirstOrderPlantSimulator : IPidIoAdapter
 }
 
 /// <summary>
-/// Executes a <see cref="PidController"/> continuously on a fixed <see cref="PeriodicTimer"/> cadence.
+/// Executes a <see cref="PidController"/> continuously on a fixed <see cref="PeriodicTimer"/> cadence
+/// using a monotonic <see cref="Stopwatch"/> clock and fault-tolerant scan error handling.
 /// </summary>
 public sealed class PidLoopRunner : IAsyncDisposable
 {
@@ -69,6 +68,7 @@ public sealed class PidLoopRunner : IAsyncDisposable
 
     public event Action<PidStepResult>? StepExecuted;
     public event Action<PidAlarmLevel, PidAlarmLevel, double>? AlarmChanged;
+    public event Action<Exception>? LoopError;
 
     public PidLoopRunner(PidController controller, IPidIoAdapter ioAdapter, TimeSpan? scanInterval = null)
     {
@@ -86,24 +86,35 @@ public sealed class PidLoopRunner : IAsyncDisposable
         _runnerTask = Task.Run(async () =>
         {
             using var timer = new PeriodicTimer(_interval);
-            var last = DateTimeOffset.UtcNow;
+            long lastTick = Stopwatch.GetTimestamp();
 
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
-                var now = DateTimeOffset.UtcNow;
-                double dt = Math.Max(0.001, (now - last).TotalSeconds);
-                last = now;
+                long nowTick = Stopwatch.GetTimestamp();
+                double dt = Math.Max(0.001, Stopwatch.GetElapsedTime(lastTick, nowTick).TotalSeconds);
+                lastTick = nowTick;
 
-                double pv = await _io.ReadProcessVariableAsync(token).ConfigureAwait(false);
-                var result = _controller.Step(pv, dt, now);
-                await _io.WriteManipulatedVariableAsync(result.ManipulatedVariable, token).ConfigureAwait(false);
-
-                StepExecuted?.Invoke(result);
-                if (result.AlarmLevel != _lastAlarm)
+                try
                 {
-                    var prev = _lastAlarm;
-                    _lastAlarm = result.AlarmLevel;
-                    AlarmChanged?.Invoke(prev, result.AlarmLevel, result.ProcessVariable);
+                    double pv = await _io.ReadProcessVariableAsync(token).ConfigureAwait(false);
+                    var result = _controller.Step(pv, dt, DateTimeOffset.UtcNow);
+                    await _io.WriteManipulatedVariableAsync(result.ManipulatedVariable, token).ConfigureAwait(false);
+
+                    StepExecuted?.Invoke(result);
+                    if (result.AlarmLevel != _lastAlarm)
+                    {
+                        var prev = _lastAlarm;
+                        _lastAlarm = result.AlarmLevel;
+                        AlarmChanged?.Invoke(prev, result.AlarmLevel, result.ProcessVariable);
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    LoopError?.Invoke(ex);
                 }
             }
         }, token);

@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using DotNet.SoftPid;
 using Xunit;
 
@@ -82,5 +84,58 @@ public sealed class SoftPidTests
     {
         var p = new PidParameters { AlarmLowLow = 10, AlarmLow = 20, AlarmHigh = 80, AlarmHighHigh = 90 };
         Assert.Equal(expected, PidController.EvaluateAlarm(pv, p));
+    }
+
+    [Fact]
+    public void ManualToAutoTransfer_IsBumplessAndRejectsNaNProcessVariable()
+    {
+        var pid = new PidController(new PidParameters
+        {
+            Kp = 2.0, Ki = 0.5, Kd = 0.0,
+            Setpoint = 60.0, OutputMin = 0, OutputMax = 100
+        });
+
+        pid.SetManualMode(42.0);
+        var manStep = pid.Step(55.0, 1.0);
+        Assert.Equal(42.0, manStep.ManipulatedVariable, precision: 5);
+
+        // Switch to Auto at same PV -> output must NOT jump away from 42.0 (bumpless)
+        pid.SetAutoMode();
+        var autoStep = pid.Step(55.0, 0.01);
+        Assert.InRange(autoStep.ManipulatedVariable, 41.5, 42.5);
+
+        // Broken sensor NaN must throw without poisoning controller state
+        Assert.Throws<ArgumentOutOfRangeException>(() => pid.Step(double.NaN, 1.0));
+        var nextOk = pid.Step(55.0, 0.1);
+        Assert.True(double.IsFinite(nextOk.ManipulatedVariable));
+    }
+
+    private sealed class FlakyIoAdapter : IPidIoAdapter
+    {
+        public int Calls { get; private set; }
+        public Task<double> ReadProcessVariableAsync(CancellationToken ct = default)
+        {
+            Calls++;
+            if (Calls == 1) throw new TimeoutException("Transient PLC read timeout");
+            return Task.FromResult(50.0);
+        }
+        public Task WriteManipulatedVariableAsync(double value, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task PidLoopRunner_SurvivesTransientIoExceptionAndContinuesScanning()
+    {
+        var pid = new PidController(new PidParameters { Setpoint = 50.0 });
+        var io = new FlakyIoAdapter();
+        int errors = 0, steps = 0;
+
+        await using var runner = new PidLoopRunner(pid, io, TimeSpan.FromMilliseconds(20));
+        runner.LoopError += _ => errors++;
+        runner.StepExecuted += _ => steps++;
+        runner.Start();
+
+        await Task.Delay(120);
+        Assert.Equal(1, errors);
+        Assert.True(steps >= 1, "Loop should continue running after transient I/O timeout.");
     }
 }

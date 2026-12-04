@@ -13,9 +13,10 @@ Zero-dependency industrial **Soft-PID** control engine for .NET 8 with setpoint 
 - **Setpoint Ramping:** Smooths sudden setpoint steps at a configurable rate (`SetpointRampRatePerSecond`).
 - **Conditional Integration Anti-Windup:** Prevents integral runaway while the manipulated variable (MV) is clamped at `OutputMin`/`OutputMax`.
 - **Derivative-on-Measurement:** Computes `D` from PV rate of change to eliminate setpoint derivative kick.
+- **Manual/Auto Bumpless Transfer:** Tracks integral state during Manual mode (`SetManualMode`/`SetAutoMode`) so returning to Auto causes no output jump.
 - **Direct & Reverse Acting:** Supports both heating (`SP - PV`) and cooling (`PV - SP`) control loops.
 - **5-Band Industrial Alarms:** Built-in `LowLow`, `Low`, `Normal`, `High`, `HighHigh` status transitions.
-- **Async `PidLoopRunner`:** `PeriodicTimer`-driven execution over any `IPidIoAdapter` (Siemens S7, Modbus TCP, OPC UA, or `FirstOrderPlantSimulator`).
+- **Async `PidLoopRunner`:** Monotonic `Stopwatch`-timed `PeriodicTimer` loop over any `IPidIoAdapter` with `LoopError` recovery.
 
 ---
 

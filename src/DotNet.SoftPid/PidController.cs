@@ -3,9 +3,9 @@ using System;
 namespace DotNet.SoftPid;
 
 /// <summary>
-/// Deterministic industrial Soft-PID controller featuring setpoint ramping,
-/// deadband filtering, derivative-on-measurement (no setpoint kick),
-/// conditional integration anti-windup, and LL/L/Normal/H/HH alarm evaluation.
+/// Industrial Soft-PID controller featuring setpoint ramping, deadband filtering,
+/// derivative-on-measurement (no setpoint kick), conditional integration anti-windup,
+/// Manual/Auto bumpless transfer, and LL/L/Normal/H/HH alarm evaluation.
 /// </summary>
 public sealed class PidController
 {
@@ -15,10 +15,14 @@ public sealed class PidController
     private bool _initialized;
 
     public PidParameters Parameters { get; }
+    public bool IsManualMode { get; private set; }
+    public double ManualOutput { get; private set; }
 
     public PidController(PidParameters parameters)
     {
         Parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
+        if (parameters.OutputMin >= parameters.OutputMax)
+            throw new ArgumentException("OutputMin must be strictly less than OutputMax.", nameof(parameters));
     }
 
     public void Reset(double? initialProcessVariable = null)
@@ -29,15 +33,30 @@ public sealed class PidController
         _rampedSetpoint = initialProcessVariable ?? Parameters.Setpoint;
     }
 
-    /// <summary>
-    /// Advances the PID controller by one control interval <paramref name="dtSeconds"/>.
-    /// </summary>
+    /// <summary>Switches the controller to Manual mode holding <paramref name="manualOutput"/>.</summary>
+    public void SetManualMode(double manualOutput)
+    {
+        if (!double.IsFinite(manualOutput))
+            throw new ArgumentOutOfRangeException(nameof(manualOutput), "Manual output must be finite.");
+        IsManualMode = true;
+        ManualOutput = Math.Clamp(manualOutput, Parameters.OutputMin, Parameters.OutputMax);
+    }
+
+    /// <summary>Returns the controller to Auto mode cleanly (bumpless transfer from tracked manual state).</summary>
+    public void SetAutoMode() => IsManualMode = false;
+
+    /// <summary>Advances the PID controller by one control interval <paramref name="dtSeconds"/>.</summary>
     public PidStepResult Step(double processVariable, double dtSeconds, DateTimeOffset? timestampUtc = null)
     {
+        if (!double.IsFinite(processVariable))
+            throw new ArgumentOutOfRangeException(nameof(processVariable), "Process variable must be finite (check sensor fault status).");
         if (dtSeconds <= 0 || !double.IsFinite(dtSeconds))
             throw new ArgumentOutOfRangeException(nameof(dtSeconds), "dtSeconds must be a positive finite number.");
 
         var p = Parameters;
+        if (p.OutputMin >= p.OutputMax)
+            throw new InvalidOperationException("OutputMin must be strictly less than OutputMax.");
+
         if (!_initialized)
         {
             _previousPv = processVariable;
@@ -45,7 +64,30 @@ public sealed class PidController
             _initialized = true;
         }
 
-        // 1. Setpoint ramping
+        // Manual mode: track integral and ramped SP for bumpless transfer back to Auto
+        if (IsManualMode)
+        {
+            double manOut = Math.Clamp(ManualOutput, p.OutputMin, p.OutputMax);
+            _rampedSetpoint = p.SetpointRampRatePerSecond > 0 ? processVariable : p.Setpoint;
+            double manError = p.ReverseActing ? processVariable - _rampedSetpoint : _rampedSetpoint - processVariable;
+            double manP = p.Kp * (Math.Abs(manError) <= p.Deadband ? 0.0 : manError);
+            _integralTerm = Math.Clamp(manOut - manP, p.OutputMin, p.OutputMax);
+            _previousPv = processVariable;
+
+            return new PidStepResult(
+                timestampUtc ?? DateTimeOffset.UtcNow,
+                p.Setpoint,
+                _rampedSetpoint,
+                processVariable,
+                manError,
+                manP,
+                _integralTerm,
+                0.0,
+                manOut,
+                EvaluateAlarm(processVariable, p));
+        }
+
+        // Setpoint ramping
         if (p.SetpointRampRatePerSecond > 0)
         {
             double maxStep = p.SetpointRampRatePerSecond * dtSeconds;
@@ -57,32 +99,26 @@ public sealed class PidController
             _rampedSetpoint = p.Setpoint;
         }
 
-        // 2. Error with direct/reverse acting and deadband
         double rawError = p.ReverseActing
             ? processVariable - _rampedSetpoint
             : _rampedSetpoint - processVariable;
 
         double error = Math.Abs(rawError) <= p.Deadband ? 0.0 : rawError;
-
-        // 3. Proportional term
         double pTerm = p.Kp * error;
 
-        // 4. Derivative-on-measurement (eliminates derivative kick on setpoint steps)
+        // Derivative-on-measurement (eliminates derivative kick on setpoint steps)
         double dPv = (processVariable - _previousPv) / dtSeconds;
         double dTerm = p.ReverseActing ? (p.Kd * dPv) : (-p.Kd * dPv);
         _previousPv = processVariable;
 
-        // 5. Conditional integration anti-windup
+        // Conditional integration anti-windup
         double candidateIntegral = _integralTerm + (p.Ki * error * dtSeconds);
         double unclampedOutput = pTerm + candidateIntegral + dTerm;
-        double clampedOutput = Math.Clamp(unclampedOutput, p.OutputMin, p.OutputMax);
 
         bool saturatingHigh = unclampedOutput > p.OutputMax && error > 0;
         bool saturatingLow = unclampedOutput < p.OutputMin && error < 0;
         if (!saturatingHigh && !saturatingLow)
-        {
-            _integralTerm = Math.Clamp(candidateIntegral, p.OutputMin - Math.Abs(p.OutputMax), p.OutputMax + Math.Abs(p.OutputMin));
-        }
+            _integralTerm = Math.Clamp(candidateIntegral, p.OutputMin, p.OutputMax);
 
         double finalOutput = Math.Clamp(pTerm + _integralTerm + dTerm, p.OutputMin, p.OutputMax);
         var alarm = EvaluateAlarm(processVariable, p);
