@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>DotNet.SoftPid</RootNamespace>
+    <Description>Zero-dependency industrial Soft-PID control engine for .NET with setpoint ramping, clamping anti-windup, LL/L/H/HH alarms, async loop runner, and plant simulator.</Description>
+  </PropertyGroup>
+</Project>
